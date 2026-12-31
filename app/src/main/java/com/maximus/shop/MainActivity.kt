@@ -356,7 +356,7 @@ private fun ShoppingListTab(
                 value = inputText,
                 onValueChange = { inputText = it },
                 modifier = Modifier.weight(1f),
-                placeholder = { Text("Добавить или вставить список...", fontSize = 14.sp) },
+                placeholder = { Text("Добавить товар...", fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
@@ -719,15 +719,19 @@ private fun SettingsTab(
                         Text("Последний перехват: ${state.lastInterceptInfo}", fontSize = 12.sp, color = TextMuted)
                     }
                     Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         Button(
                             onClick = { openNotificationAccessSettings(context) },
+                            modifier = Modifier.fillMaxWidth(),
                             colors = ButtonDefaults.buttonColors(containerColor = AccentGreen)
                         ) {
-                            Text("Открыть настройки доступа", color = Color.Black, fontWeight = FontWeight.Bold)
+                            Text("Открыть настройки доступа", color = Color.Black, fontWeight = FontWeight.Bold, maxLines = 1)
                         }
-                        OutlinedButton(onClick = onRefreshStatus) {
-                            Text("Проверить")
+                        OutlinedButton(
+                            onClick = onRefreshStatus,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Проверить", maxLines = 1)
                         }
                     }
                 }
@@ -775,21 +779,22 @@ private fun SettingsTab(
                             value = newContact,
                             onValueChange = { newContact = it },
                             modifier = Modifier.weight(1f),
-                            placeholder = { Text("Новое имя контакта...") },
+                            placeholder = { Text("Имя контакта...", fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             singleLine = true,
                             shape = RoundedCornerShape(12.dp)
                         )
                         Spacer(Modifier.width(8.dp))
-                        Button(
+                        FilledIconButton(
                             onClick = {
                                 if (newContact.isNotBlank()) {
                                     ShopRepository.addContact(context, newContact)
                                     newContact = ""
                                 }
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = AccentGreen)
+                            modifier = Modifier.size(52.dp),
+                            colors = IconButtonDefaults.filledIconButtonColors(containerColor = AccentGreen)
                         ) {
-                            Text("+ Добавить", color = Color.Black, fontWeight = FontWeight.Bold)
+                            Icon(Icons.Default.Add, contentDescription = "Добавить", tint = Color.Black)
                         }
                     }
 
@@ -799,7 +804,7 @@ private fun SettingsTab(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Ловить также в группах WhatsApp", fontSize = 13.sp, color = TextMain)
+                        Text("Ловить также в группах WhatsApp", fontSize = 13.sp, color = TextMain, modifier = Modifier.weight(1f).padding(end = 12.dp))
                         Switch(
                             checked = state.allowGroups,
                             onCheckedChange = { ShopRepository.setAllowGroups(context, it) }
