@@ -39,7 +39,7 @@ object ReceiptScanner {
         if (raw.isBlank()) return ParsedReceipt()
         val store = GroceryDictionary.detectStoreName(raw)
 
-        val moneyRegex = Regex("(\d{1,4}[.,]\d{2})")
+        val moneyRegex = Regex("(\\d{1,4}[.,]\\d{2})")
         val allAmounts = mutableListOf<Double>()
         var bestTotal: Double? = null
         var bestDiscount: Double? = null
@@ -70,8 +70,8 @@ object ReceiptScanner {
                     }
                 }
                 // Check negative amounts like -12.50
-                if (Regex("-\s*\d{1,4}[.,]\d{2}").containsMatchIn(line)) {
-                    val disc = Regex("-\s*(\d{1,4}[.,]\d{2})").find(line)
+                if (Regex("-\\s*\\d{1,4}[.,]\\d{2}").containsMatchIn(line)) {
+                    val disc = Regex("-\\s*(\\d{1,4}[.,]\\d{2})").find(line)
                         ?.groupValues?.get(1)?.replace(",", ".")?.toDoubleOrNull()
                     if (disc != null && disc > 0.0) {
                         bestDiscount = (bestDiscount ?: 0.0) + disc

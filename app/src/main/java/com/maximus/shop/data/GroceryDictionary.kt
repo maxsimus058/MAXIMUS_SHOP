@@ -95,7 +95,7 @@ object GroceryDictionary {
     // e.g. "2 помидора" and "помидоры" -> both normalize to stem "помидор"
     fun extractQuantityAndName(raw: String): Pair<Int, String> {
         val trimmed = raw.trim()
-        val match = Regex("^(\d{1,2})\s*(?:шт\.?|пач\.?|уп\.?|бан\.?|бут\.?|кг)?\s+(.+)$", RegexOption.IGNORE_CASE)
+        val match = Regex("^(\\d{1,2})\\s*(?:шт\\.?|пач\\.?|уп\\.?|бан\\.?|бут\\.?|кг)?\\s+(.+)$", RegexOption.IGNORE_CASE)
             .find(trimmed)
         return if (match != null) {
             val q = match.groupValues[1].toIntOrNull()?.coerceIn(1, 99) ?: 1
@@ -111,9 +111,9 @@ object GroceryDictionary {
     fun similarityKey(itemName: String): String {
         val (_, clean) = extractQuantityAndName(itemName)
         val firstWord = clean.lowercase()
-            .replace(Regex("[^a-zа-яёא-ת0-9\s]"), "")
+            .replace(Regex("[^a-zа-яёא-ת0-9\\s]"), "")
             .trim()
-            .split(Regex("\s+"))
+            .split(Regex("\\s+"))
             .firstOrNull()
             .orEmpty()
         return when {
