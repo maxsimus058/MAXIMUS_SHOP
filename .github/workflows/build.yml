@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-22.04
@@ -47,14 +50,35 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: gradle assembleDebug --no-daemon
 
-      - name: Verify APK signature
+      - name: Verify APK signature and prepare version.json
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk MAXIMUS_SHOP_v1.0.2.apk
+          VER_CODE=$(grep -oE 'versionCode = [0-9]+' app/build.gradle.kts | awk '{print $3}')
+          VER_NAME=$(grep -oE 'versionName = "[^"]+"' app/build.gradle.kts | cut -d'"' -f2)
+          echo "VER_CODE=$VER_CODE" >> "$GITHUB_ENV"
+          echo "VER_NAME=$VER_NAME" >> "$GITHUB_ENV"
+          cp app/build/outputs/apk/debug/app-debug.apk MAXIMUS_SHOP_latest.apk
+          cp app/build/outputs/apk/debug/app-debug.apk "MAXIMUS_SHOP_v${VER_NAME}.apk"
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
-          "$APKSIGNER" verify --verbose MAXIMUS_SHOP_v1.0.2.apk
+          "$APKSIGNER" verify --verbose MAXIMUS_SHOP_latest.apk
+          cat <<EOF > version.json
+          {
+            "versionCode": ${VER_CODE},
+            "versionName": "${VER_NAME}",
+            "apkUrl": "https://github.com/${{ github.repository }}/releases/latest/download/MAXIMUS_SHOP_latest.apk",
+            "notes": "Премиум-дизайн и обновление прямо из приложения"
+          }
+          EOF
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MAXIMUS_SHOP_v1.0.2
-          path: MAXIMUS_SHOP_v1.0.2.apk
+          name: MAXIMUS_SHOP_v${{ env.VER_NAME }}
+          path: MAXIMUS_SHOP_v${{ env.VER_NAME }}.apk
+
+      - name: Publish GitHub Release for in-app updates
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v${VER_NAME}"
+          gh release delete "$TAG" -y 2>/dev/null || true
+          gh release create "$TAG" MAXIMUS_SHOP_latest.apk version.json             --title "MAXIMUS SHOP v${VER_NAME}"             --notes "Автообновление MAXIMUS SHOP v${VER_NAME}"             --latest
