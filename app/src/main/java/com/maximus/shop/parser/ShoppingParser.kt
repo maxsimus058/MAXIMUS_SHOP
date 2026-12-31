@@ -102,7 +102,7 @@ object ShoppingParser {
 
     private fun stripLeadingNoise(input: String): String {
         var s = input.trim()
-            .replace(Regex("^[\\-•*▪▫✅☑️✔️\\d.)\\]]+\\s*"), "")
+            .replace(Regex("^(?:\\d+[.)]\\s*|[\\-•*▪▫✅☑️✔️]+\\s*)+"), "")
             .trim()
         var prev: String
         var guard = 0
