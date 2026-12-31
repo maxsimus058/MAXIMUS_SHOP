@@ -44,6 +44,25 @@ object ShopRepository {
         save(context, next)
     }
 
+    fun getFrequentItems(state: ShopState, limit: Int = 8): List<String> {
+        val counts = linkedMapOf<String, Pair<String, Int>>()
+        for (trip in state.history) {
+            for (rawName in trip.items) {
+                val clean = rawName.trim()
+                if (clean.length < 2) continue
+                val key = clean.lowercase()
+                val cur = counts[key]
+                counts[key] = if (cur == null) clean to 1 else cur.first to (cur.second + 1)
+            }
+        }
+        val activeKeys = state.items.filter { !it.isChecked }.map { it.name.lowercase() }.toSet()
+        return counts.entries
+            .filter { it.key !in activeKeys }
+            .sortedByDescending { it.value.second }
+            .take(limit)
+            .map { it.value.first }
+    }
+
     fun addItems(context: Context, names: List<String>, source: String, markAsNew: Boolean): Int {
         if (names.isEmpty()) return 0
         var addedCount = 0
@@ -119,6 +138,16 @@ object ShopRepository {
         }
     }
 
+    fun setItemPrice(context: Context, itemId: String, price: Double?) {
+        update(context) { cur ->
+            cur.copy(
+                items = cur.items.map {
+                    if (it.id == itemId) it.copy(price = price?.takeIf { p -> p >= 0.0 }) else it
+                }
+            )
+        }
+    }
+
     fun removeItem(context: Context, itemId: String) {
         update(context) { cur ->
             cur.copy(items = cur.items.filterNot { it.id == itemId })
@@ -135,10 +164,13 @@ object ShopRepository {
         update(context) { cur ->
             val checked = cur.items.filter { it.isChecked }
             if (checked.isEmpty()) return@update cur
+            val priced = checked.mapNotNull { it.price }
+            val total = if (priced.isNotEmpty()) priced.sum() else null
             val trip = HistoryTrip(
                 id = UUID.randomUUID().toString(),
                 completedAt = System.currentTimeMillis(),
-                items = checked.map { it.name }
+                items = checked.map { it.name },
+                totalPrice = total
             )
             cur.copy(
                 items = cur.items.filterNot { it.isChecked },
@@ -215,6 +247,7 @@ object ShopRepository {
                     put("isMissing", item.isMissing)
                     put("isNew", item.isNew)
                     put("source", item.source)
+                    if (item.price != null) put("price", item.price)
                     put("addedAt", item.addedAt)
                 }
             )
@@ -228,6 +261,7 @@ object ShopRepository {
                     put("id", trip.id)
                     put("completedAt", trip.completedAt)
                     put("items", JSONArray(trip.items))
+                    if (trip.totalPrice != null) put("totalPrice", trip.totalPrice)
                 }
             )
         }
@@ -255,6 +289,7 @@ object ShopRepository {
                     val o = iArr.optJSONObject(i) ?: continue
                     val aisleName = o.optString("aisle", Aisle.OTHER.name)
                     val aisle = runCatching { Aisle.valueOf(aisleName) }.getOrDefault(Aisle.OTHER)
+                    val priceVal = if (o.has("price") && !o.isNull("price")) o.optDouble("price", -1.0) else -1.0
                     items.add(
                         ShopItem(
                             id = o.optString("id", UUID.randomUUID().toString()),
@@ -264,6 +299,7 @@ object ShopRepository {
                             isMissing = o.optBoolean("isMissing", false),
                             isNew = o.optBoolean("isNew", false),
                             source = o.optString("source", "Вручную"),
+                            price = priceVal.takeIf { it >= 0.0 },
                             addedAt = o.optLong("addedAt", System.currentTimeMillis())
                         )
                     )
@@ -283,11 +319,13 @@ object ShopRepository {
                             if (s.isNotBlank()) list.add(s)
                         }
                     }
+                    val totalVal = if (o.has("totalPrice") && !o.isNull("totalPrice")) o.optDouble("totalPrice", -1.0) else -1.0
                     history.add(
                         HistoryTrip(
                             id = o.optString("id", UUID.randomUUID().toString()),
                             completedAt = o.optLong("completedAt", System.currentTimeMillis()),
-                            items = list
+                            items = list,
+                            totalPrice = totalVal.takeIf { it >= 0.0 }
                         )
                     )
                 }

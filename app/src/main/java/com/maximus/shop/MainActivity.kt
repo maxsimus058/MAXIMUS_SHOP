@@ -47,6 +47,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -192,6 +193,13 @@ private fun sendMissingToWhatsApp(context: Context, missingItems: List<ShopItem>
             )
         )
     }
+}
+
+
+private fun formatShekel(amount: Double): String {
+    val clean = if (amount % 1.0 == 0.0) String.format(Locale.US, "%.0f", amount)
+    else String.format(Locale.US, "%.2f", amount)
+    return "₪$clean"
 }
 
 @Composable
@@ -459,6 +467,10 @@ private fun ShoppingListTab(
     val unchecked = remember(state.items) { state.items.filter { !it.isChecked } }
     val checked = remember(state.items) { state.items.filter { it.isChecked } }
     val missing = remember(unchecked) { unchecked.filter { it.isMissing } }
+    val frequentItems = remember(state.history, state.items) { ShopRepository.getFrequentItems(state, limit = 8) }
+    val cartTotal = remember(checked) { checked.mapNotNull { it.price }.sum() }
+    val listTotal = remember(state.items) { state.items.mapNotNull { it.price }.sum() }
+    val hasAnyPrice = remember(state.items) { state.items.any { it.price != null } }
     val total = state.items.size
     val progressTarget = if (total == 0) 0f else checked.size.toFloat() / total.toFloat()
     val progress by animateFloatAsState(progressTarget, animationSpec = tween(350), label = "prog")
@@ -607,7 +619,12 @@ private fun ShoppingListTab(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("В корзине: ${checked.size} из $total", fontSize = 11.sp, color = TextSecondary)
+                        Text(
+                            text = if (hasAnyPrice) "В корзине: ${checked.size}/$total • ${formatShekel(cartTotal)} (список ${formatShekel(listTotal)})"
+                                   else "В корзине: ${checked.size} из $total",
+                            fontSize = 11.sp,
+                            color = if (hasAnyPrice) EmeraldBright else TextSecondary
+                        )
                         if (missing.isNotEmpty()) {
                             Text("Уточнить: ${missing.size}", fontSize = 11.sp, color = Amber, fontWeight = FontWeight.SemiBold)
                         }
@@ -696,6 +713,48 @@ private fun ShoppingListTab(
                             accent = EmeraldBright,
                             onClick = { ShopRepository.clearNewBadges(context) }
                         )
+                    }
+                }
+            }
+        }
+
+        if (frequentItems.isNotEmpty()) {
+            item(key = "frequent_row") {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Частые покупки • нажми чтобы добавить",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = TextDim,
+                        modifier = Modifier.padding(start = 4.dp)
+                    )
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(frequentItems, key = { "freq_$it" }) { name ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = SurfaceElevated,
+                                border = BorderStroke(1.dp, Hairline),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        ShopRepository.addItems(context, listOf(name), source = "Частые", markAsNew = false)
+                                    }
+                            ) {
+                                Text(
+                                    text = "+ $name",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = TextPrimary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -867,10 +926,12 @@ private fun ActionPill(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ShoppingItemCard(item: ShopItem) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
+    var showPriceDialog by remember { mutableStateOf(false) }
 
     val bg by animateColorAsState(
         targetValue = when {
@@ -892,115 +953,240 @@ private fun ShoppingItemCard(item: ShopItem) {
         label = "cardBorder"
     )
 
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = bg,
-        border = BorderStroke(1.dp, border),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .clickable {
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                ShopRepository.toggleChecked(context, item.id)
+    val swipeState = rememberSwipeToDismissBoxState(
+        confirmValueChange = { value ->
+            when (value) {
+                SwipeToDismissBoxValue.StartToEnd -> {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    ShopRepository.toggleChecked(context, item.id)
+                    false
+                }
+                SwipeToDismissBoxValue.EndToStart -> {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    ShopRepository.toggleMissing(context, item.id)
+                    false
+                }
+                SwipeToDismissBoxValue.Settled -> false
             }
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 13.dp, vertical = 13.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        }
+    )
+
+    SwipeToDismissBox(
+        state = swipeState,
+        backgroundContent = {
+            val dir = swipeState.dismissDirection
+            val swipeBg = when (dir) {
+                SwipeToDismissBoxValue.StartToEnd -> Emerald.copy(alpha = 0.28f)
+                SwipeToDismissBoxValue.EndToStart -> Amber.copy(alpha = 0.28f)
+                else -> Color.Transparent
+            }
             Box(
                 modifier = Modifier
-                    .size(30.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(
-                        if (item.isChecked) Brush.linearGradient(listOf(Emerald, EmeraldBright))
-                        else Brush.linearGradient(listOf(Color.Transparent, Color.Transparent))
-                    )
-                    .border(
-                        width = 2.dp,
-                        color = when {
-                            item.isChecked -> EmeraldBright
-                            item.isMissing -> Amber
-                            else -> Color(0xFF334155)
-                        },
-                        shape = RoundedCornerShape(10.dp)
-                    ),
-                contentAlignment = Alignment.Center
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(swipeBg)
+                    .padding(horizontal = 20.dp),
+                contentAlignment = when (dir) {
+                    SwipeToDismissBoxValue.StartToEnd -> Alignment.CenterStart
+                    SwipeToDismissBoxValue.EndToStart -> Alignment.CenterEnd
+                    else -> Alignment.Center
+                }
             ) {
-                if (item.isChecked) {
-                    Icon(Icons.Default.Check, contentDescription = null, tint = Color(0xFF042F2E), modifier = Modifier.size(19.dp))
+                if (dir == SwipeToDismissBoxValue.StartToEnd) {
+                    Icon(Icons.Default.Check, contentDescription = null, tint = EmeraldBright)
+                } else if (dir == SwipeToDismissBoxValue.EndToStart) {
+                    Icon(Icons.AutoMirrored.Filled.HelpOutline, contentDescription = null, tint = Amber)
                 }
             }
+        }
+    ) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = bg,
+            border = BorderStroke(1.dp, border),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .clickable {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    ShopRepository.toggleChecked(context, item.id)
+                }
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 13.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            if (item.isChecked) Brush.linearGradient(listOf(Emerald, EmeraldBright))
+                            else Brush.linearGradient(listOf(Color.Transparent, Color.Transparent))
+                        )
+                        .border(
+                            width = 2.dp,
+                            color = when {
+                                item.isChecked -> EmeraldBright
+                                item.isMissing -> Amber
+                                else -> Color(0xFF334155)
+                            },
+                            shape = RoundedCornerShape(10.dp)
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (item.isChecked) {
+                        Icon(Icons.Default.Check, contentDescription = null, tint = Color(0xFF042F2E), modifier = Modifier.size(19.dp))
+                    }
+                }
 
-            Spacer(Modifier.width(13.dp))
+                Spacer(Modifier.width(12.dp))
 
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = item.name,
-                        fontSize = 16.sp,
-                        fontWeight = if (item.isChecked) FontWeight.Normal else FontWeight.SemiBold,
-                        color = if (item.isChecked) TextDim else TextPrimary,
-                        textDecoration = if (item.isChecked) TextDecoration.LineThrough else TextDecoration.None,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    if (item.isNew && !item.isChecked) {
-                        Spacer(Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = item.name,
+                            fontSize = 16.sp,
+                            fontWeight = if (item.isChecked) FontWeight.Normal else FontWeight.SemiBold,
+                            color = if (item.isChecked) TextDim else TextPrimary,
+                            textDecoration = if (item.isChecked) TextDecoration.LineThrough else TextDecoration.None,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (item.isNew && !item.isChecked) {
+                            Spacer(Modifier.width(7.dp))
+                            Surface(
+                                color = Emerald.copy(alpha = 0.2f),
+                                border = BorderStroke(1.dp, Emerald.copy(alpha = 0.5f)),
+                                shape = RoundedCornerShape(7.dp)
+                            ) {
+                                Text(
+                                    text = "НОВОЕ",
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Black,
+                                    color = EmeraldBright,
+                                    letterSpacing = 0.4.sp,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(3.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val metaText = when {
+                            item.isMissing -> "Нет в наличии — уточнить"
+                            item.source != "Вручную" -> "от ${item.source}"
+                            else -> item.aisle.title
+                        }
+                        Text(metaText, fontSize = 11.sp, color = if (item.isMissing) Amber else TextDim)
+
                         Surface(
-                            color = Emerald.copy(alpha = 0.2f),
-                            border = BorderStroke(1.dp, Emerald.copy(alpha = 0.5f)),
-                            shape = RoundedCornerShape(7.dp)
+                            shape = RoundedCornerShape(7.dp),
+                            color = if (item.price != null) Emerald.copy(alpha = 0.14f) else SurfaceElevated,
+                            border = BorderStroke(1.dp, if (item.price != null) Emerald.copy(alpha = 0.45f) else Hairline),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(7.dp))
+                                .clickable { showPriceDialog = true }
                         ) {
                             Text(
-                                text = "НОВОЕ",
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Black,
-                                color = EmeraldBright,
-                                letterSpacing = 0.4.sp,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                text = if (item.price != null) formatShekel(item.price) else "+ ₪",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (item.price != null) EmeraldBright else TextSecondary,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                             )
                         }
                     }
                 }
-                Spacer(Modifier.height(2.dp))
-                val metaText = when {
-                    item.isMissing -> "Нет в наличии — уточнить"
-                    item.source != "Вручную" -> "от ${item.source}"
-                    else -> item.aisle.title
-                }
-                Text(metaText, fontSize = 11.sp, color = if (item.isMissing) Amber else TextDim)
-            }
 
-            if (!item.isChecked) {
+                if (!item.isChecked) {
+                    IconButton(
+                        onClick = { ShopRepository.toggleMissing(context, item.id) },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.HelpOutline,
+                            contentDescription = "Нет в наличии",
+                            tint = if (item.isMissing) Amber else TextDim,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+
                 IconButton(
-                    onClick = { ShopRepository.toggleMissing(context, item.id) },
-                    modifier = Modifier.size(34.dp)
+                    onClick = { ShopRepository.removeItem(context, item.id) },
+                    modifier = Modifier.size(30.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Filled.HelpOutline,
-                        contentDescription = "Нет в наличии",
-                        tint = if (item.isMissing) Amber else TextDim,
-                        modifier = Modifier.size(20.dp)
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Удалить",
+                        tint = TextDim.copy(alpha = 0.7f),
+                        modifier = Modifier.size(17.dp)
                     )
                 }
             }
-
-            IconButton(
-                onClick = { ShopRepository.removeItem(context, item.id) },
-                modifier = Modifier.size(32.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Close,
-                    contentDescription = "Удалить",
-                    tint = TextDim.copy(alpha = 0.7f),
-                    modifier = Modifier.size(18.dp)
-                )
-            }
         }
+    }
+
+    if (showPriceDialog) {
+        var priceText by remember(item.id) {
+            mutableStateOf(
+                if (item.price != null) {
+                    if (item.price % 1.0 == 0.0) String.format(Locale.US, "%.0f", item.price)
+                    else String.format(Locale.US, "%.2f", item.price)
+                } else ""
+            )
+        }
+        AlertDialog(
+            onDismissRequest = { showPriceDialog = false },
+            containerColor = SurfaceCard,
+            title = { Text(item.name, fontWeight = FontWeight.Bold, color = TextPrimary, fontSize = 17.sp) },
+            text = {
+                OutlinedTextField(
+                    value = priceText,
+                    onValueChange = { priceText = it.replace(",", ".") },
+                    label = { Text("Цена в ₪") },
+                    placeholder = { Text("Например: 12.90") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = Emerald),
+                    onClick = {
+                        val parsed = priceText.trim().toDoubleOrNull()
+                        ShopRepository.setItemPrice(context, item.id, parsed)
+                        showPriceDialog = false
+                    }
+                ) {
+                    Text("Сохранить", color = Color(0xFF042F2E), fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (item.price != null) {
+                        TextButton(onClick = {
+                            ShopRepository.setItemPrice(context, item.id, null)
+                            showPriceDialog = false
+                        }) {
+                            Text("Убрать", color = Rose)
+                        }
+                    }
+                    TextButton(onClick = { showPriceDialog = false }) {
+                        Text("Отмена", color = TextSecondary)
+                    }
+                }
+            }
+        )
     }
 }
 
@@ -1062,6 +1248,17 @@ private fun HistoryTab(state: ShopState) {
                                     color = Sky,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                 )
+                            }
+                            if (trip.totalPrice != null) {
+                                Surface(shape = CircleShape, color = Emerald.copy(alpha = 0.16f)) {
+                                    Text(
+                                        text = formatShekel(trip.totalPrice),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = EmeraldBright,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    )
+                                }
                             }
                         }
                         IconButton(

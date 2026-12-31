@@ -19,13 +19,15 @@ data class ShopItem(
     val isMissing: Boolean = false,
     val isNew: Boolean = true,
     val source: String = "Вручную",
+    val price: Double? = null,
     val addedAt: Long = System.currentTimeMillis()
 )
 
 data class HistoryTrip(
     val id: String,
     val completedAt: Long,
-    val items: List<String>
+    val items: List<String>,
+    val totalPrice: Double? = null
 )
 
 data class ShopState(
