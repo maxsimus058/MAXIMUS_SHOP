@@ -55,27 +55,33 @@ object ShopRepository {
                 counts[key] = if (cur == null) clean to 1 else cur.first to (cur.second + 1)
             }
         }
-        val activeKeys = state.items.filter { !it.isChecked }.map { it.name.lowercase() }.toSet()
+        val activeKeys = state.items.filter { !it.isChecked }.map { GroceryDictionary.similarityKey(it.name) }.toSet()
         return counts.entries
-            .filter { it.key !in activeKeys }
+            .filter { GroceryDictionary.similarityKey(it.value.first) !in activeKeys }
             .sortedByDescending { it.value.second }
             .take(limit)
             .map { it.value.first }
     }
 
+    // Smart merge (#28): merges "помидоры" + "2 помидора" into 1 row with summed quantity!
     fun addItems(context: Context, names: List<String>, source: String, markAsNew: Boolean): Int {
         if (names.isEmpty()) return 0
         var addedCount = 0
         update(context) { cur ->
             val updatedList = cur.items.toMutableList()
             for (rawName in names) {
-                val clean = rawName.trim()
-                if (clean.isEmpty()) continue
-                val existingIdx = updatedList.indexOfFirst { it.name.equals(clean, ignoreCase = true) }
+                val (qty, cleanName) = GroceryDictionary.extractQuantityAndName(rawName)
+                if (cleanName.isBlank()) continue
+                val simKey = GroceryDictionary.similarityKey(cleanName)
+                val existingIdx = updatedList.indexOfFirst {
+                    it.name.equals(cleanName, ignoreCase = true) ||
+                        (simKey.length >= 4 && GroceryDictionary.similarityKey(it.name) == simKey)
+                }
                 if (existingIdx >= 0) {
                     val existing = updatedList[existingIdx]
                     if (existing.isChecked) {
                         updatedList[existingIdx] = existing.copy(
+                            quantity = qty,
                             isChecked = false,
                             isMissing = false,
                             isNew = markAsNew,
@@ -83,14 +89,22 @@ object ShopRepository {
                             addedAt = System.currentTimeMillis()
                         )
                         addedCount++
+                    } else {
+                        val mergedQty = (existing.quantity + qty).coerceAtMost(99)
+                        updatedList[existingIdx] = existing.copy(
+                            quantity = mergedQty,
+                            isNew = markAsNew || existing.isNew,
+                            source = source
+                        )
                     }
                 } else {
                     updatedList.add(
                         0,
                         ShopItem(
                             id = UUID.randomUUID().toString(),
-                            name = clean,
-                            aisle = ShoppingParser.detectAisle(clean),
+                            name = cleanName,
+                            aisle = ShoppingParser.detectAisle(cleanName),
+                            quantity = qty,
                             isChecked = false,
                             isMissing = false,
                             isNew = markAsNew,
@@ -104,6 +118,13 @@ object ShopRepository {
             cur.copy(items = updatedList)
         }
         return addedCount
+    }
+
+    fun restoreItem(context: Context, item: ShopItem) {
+        update(context) { cur ->
+            if (cur.items.any { it.id == item.id }) cur
+            else cur.copy(items = listOf(item) + cur.items)
+        }
     }
 
     fun toggleChecked(context: Context, itemId: String) {
@@ -138,20 +159,40 @@ object ShopRepository {
         }
     }
 
-    fun setItemPrice(context: Context, itemId: String, price: Double?) {
+    fun updateQuantity(context: Context, itemId: String, delta: Int) {
         update(context) { cur ->
             cur.copy(
                 items = cur.items.map {
-                    if (it.id == itemId) it.copy(price = price?.takeIf { p -> p >= 0.0 }) else it
+                    if (it.id == itemId) {
+                        it.copy(quantity = (it.quantity + delta).coerceIn(1, 99))
+                    } else it
                 }
             )
         }
     }
 
-    fun removeItem(context: Context, itemId: String) {
+    fun updateItemMeta(context: Context, itemId: String, price: Double?, note: String) {
         update(context) { cur ->
+            cur.copy(
+                items = cur.items.map {
+                    if (it.id == itemId) {
+                        it.copy(
+                            price = price?.takeIf { p -> p >= 0.0 },
+                            note = note.trim()
+                        )
+                    } else it
+                }
+            )
+        }
+    }
+
+    fun removeItem(context: Context, itemId: String): ShopItem? {
+        var removed: ShopItem? = null
+        update(context) { cur ->
+            removed = cur.items.firstOrNull { it.id == itemId }
             cur.copy(items = cur.items.filterNot { it.id == itemId })
         }
+        return removed
     }
 
     fun clearNewBadges(context: Context) {
@@ -160,22 +201,66 @@ object ShopRepository {
         }
     }
 
-    fun finishShopping(context: Context) {
+    fun finishShopping(context: Context, storeName: String = "", discountSaved: Double? = null) {
         update(context) { cur ->
             val checked = cur.items.filter { it.isChecked }
             if (checked.isEmpty()) return@update cur
-            val priced = checked.mapNotNull { it.price }
+            val priced = checked.mapNotNull { it.price?.times(it.quantity) }
             val total = if (priced.isNotEmpty()) priced.sum() else null
             val trip = HistoryTrip(
                 id = UUID.randomUUID().toString(),
                 completedAt = System.currentTimeMillis(),
-                items = checked.map { it.name },
-                totalPrice = total
+                items = checked.map { if (it.quantity > 1) "${it.name} ×${it.quantity}" else it.name },
+                totalPrice = total,
+                discountSaved = discountSaved,
+                storeName = storeName.trim()
             )
             cur.copy(
                 items = cur.items.filterNot { it.isChecked },
-                history = (listOf(trip) + cur.history).take(40)
+                history = (listOf(trip) + cur.history).take(60)
             )
+        }
+    }
+
+    fun addReceiptRecord(
+        context: Context,
+        storeName: String,
+        totalPrice: Double?,
+        discountSaved: Double?,
+        photoPath: String
+    ) {
+        update(context) { cur ->
+            val trip = HistoryTrip(
+                id = UUID.randomUUID().toString(),
+                completedAt = System.currentTimeMillis(),
+                items = listOf(if (storeName.isNotBlank()) "Чек • $storeName" else "Фото чека"),
+                totalPrice = totalPrice,
+                discountSaved = discountSaved,
+                storeName = storeName.trim(),
+                receiptPhotoPath = photoPath
+            )
+            val updatedStores = if (storeName.isNotBlank() && cur.knownStores.none { it.equals(storeName.trim(), ignoreCase = true) }) {
+                listOf(storeName.trim()) + cur.knownStores
+            } else {
+                cur.knownStores
+            }
+            cur.copy(
+                history = (listOf(trip) + cur.history).take(60),
+                knownStores = updatedStores
+            )
+        }
+    }
+
+    fun moveAisle(context: Context, aisle: Aisle, up: Boolean) {
+        update(context) { cur ->
+            val list = cur.aisleOrder.toMutableList()
+            val idx = list.indexOf(aisle)
+            if (idx < 0) return@update cur
+            val target = if (up) idx - 1 else idx + 1
+            if (target !in list.indices) return@update cur
+            list[idx] = list[target]
+            list[target] = aisle
+            cur.copy(aisleOrder = list)
         }
     }
 
@@ -232,9 +317,17 @@ object ShopRepository {
         root.put("allowGroups", state.allowGroups)
         root.put("lastInterceptInfo", state.lastInterceptInfo)
 
+        val orderArr = JSONArray()
+        state.aisleOrder.forEach { orderArr.put(it.name) }
+        root.put("aisleOrder", orderArr)
+
         val contactsArr = JSONArray()
         state.contacts.forEach { contactsArr.put(it) }
         root.put("contacts", contactsArr)
+
+        val storesArr = JSONArray()
+        state.knownStores.forEach { storesArr.put(it) }
+        root.put("knownStores", storesArr)
 
         val itemsArr = JSONArray()
         state.items.forEach { item ->
@@ -243,6 +336,8 @@ object ShopRepository {
                     put("id", item.id)
                     put("name", item.name)
                     put("aisle", item.aisle.name)
+                    put("quantity", item.quantity)
+                    put("note", item.note)
                     put("isChecked", item.isChecked)
                     put("isMissing", item.isMissing)
                     put("isNew", item.isNew)
@@ -262,6 +357,9 @@ object ShopRepository {
                     put("completedAt", trip.completedAt)
                     put("items", JSONArray(trip.items))
                     if (trip.totalPrice != null) put("totalPrice", trip.totalPrice)
+                    if (trip.discountSaved != null) put("discountSaved", trip.discountSaved)
+                    put("storeName", trip.storeName)
+                    put("receiptPhotoPath", trip.receiptPhotoPath)
                 }
             )
         }
@@ -282,6 +380,26 @@ object ShopRepository {
             }
             if (contacts.isEmpty()) contacts.add("зайка")
 
+            val parsedOrder = mutableListOf<Aisle>()
+            val oArr = root.optJSONArray("aisleOrder")
+            if (oArr != null) {
+                for (i in 0 until oArr.length()) {
+                    val a = runCatching { Aisle.valueOf(oArr.optString(i)) }.getOrNull()
+                    if (a != null && a !in parsedOrder) parsedOrder.add(a)
+                }
+            }
+            Aisle.entries.forEach { if (it !in parsedOrder) parsedOrder.add(it) }
+
+            val stores = mutableListOf<String>()
+            val sArr = root.optJSONArray("knownStores")
+            if (sArr != null) {
+                for (i in 0 until sArr.length()) {
+                    val s = sArr.optString(i)
+                    if (s.isNotBlank()) stores.add(s)
+                }
+            }
+            val finalStores = if (stores.isNotEmpty()) stores else ShopState().knownStores
+
             val items = mutableListOf<ShopItem>()
             val iArr = root.optJSONArray("items")
             if (iArr != null) {
@@ -295,6 +413,8 @@ object ShopRepository {
                             id = o.optString("id", UUID.randomUUID().toString()),
                             name = o.optString("name", ""),
                             aisle = aisle,
+                            quantity = o.optInt("quantity", 1).coerceIn(1, 99),
+                            note = o.optString("note", ""),
                             isChecked = o.optBoolean("isChecked", false),
                             isMissing = o.optBoolean("isMissing", false),
                             isNew = o.optBoolean("isNew", false),
@@ -320,12 +440,16 @@ object ShopRepository {
                         }
                     }
                     val totalVal = if (o.has("totalPrice") && !o.isNull("totalPrice")) o.optDouble("totalPrice", -1.0) else -1.0
+                    val discVal = if (o.has("discountSaved") && !o.isNull("discountSaved")) o.optDouble("discountSaved", -1.0) else -1.0
                     history.add(
                         HistoryTrip(
                             id = o.optString("id", UUID.randomUUID().toString()),
                             completedAt = o.optLong("completedAt", System.currentTimeMillis()),
                             items = list,
-                            totalPrice = totalVal.takeIf { it >= 0.0 }
+                            totalPrice = totalVal.takeIf { it >= 0.0 },
+                            discountSaved = discVal.takeIf { it >= 0.0 },
+                            storeName = o.optString("storeName", ""),
+                            receiptPhotoPath = o.optString("receiptPhotoPath", "")
                         )
                     )
                 }
@@ -335,6 +459,8 @@ object ShopRepository {
                 items = items.filter { it.name.isNotBlank() },
                 contacts = contacts,
                 history = history,
+                aisleOrder = parsedOrder,
+                knownStores = finalStores,
                 keepScreenOn = root.optBoolean("keepScreenOn", true),
                 groupByAisle = root.optBoolean("groupByAisle", true),
                 allowGroups = root.optBoolean("allowGroups", false),
