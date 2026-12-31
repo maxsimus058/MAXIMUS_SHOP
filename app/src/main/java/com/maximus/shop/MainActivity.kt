@@ -60,6 +60,8 @@ import com.maximus.shop.model.ShopState
 import com.maximus.shop.parser.ShoppingParser
 import com.maximus.shop.service.WhatsAppListenerService
 import com.maximus.shop.update.AppUpdater
+import com.maximus.shop.update.RulesManager
+import com.maximus.shop.update.RulesStatus
 import com.maximus.shop.update.UpdateCheckResult
 import com.maximus.shop.update.UpdateInfo
 import kotlinx.coroutines.launch
@@ -91,6 +93,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ShopRepository.init(this)
+        RulesManager.loadCached(this)
         handleIncomingShare(intent)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -199,6 +202,7 @@ private fun MaximusShopApp(state: ShopState) {
     var availableUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
 
     LaunchedEffect(Unit) {
+        RulesManager.syncFromGitHub(context)
         val check = AppUpdater.checkForUpdate()
         if (check is UpdateCheckResult.Available) {
             availableUpdate = check.info
@@ -240,11 +244,12 @@ private fun MaximusShopApp(state: ShopState) {
                         )
                     }
                     Spacer(Modifier.width(12.dp))
-                    Column {
+                    Column(modifier = Modifier.weight(1f, fill = false).padding(end = 8.dp)) {
                         Text(
                             text = "MAXIMUS SHOP",
                             fontWeight = FontWeight.Black,
-                            fontSize = 18.sp,
+                            fontSize = 16.sp,
+                            maxLines = 1,
                             letterSpacing = 0.6.sp,
                             color = TextPrimary
                         )
@@ -345,7 +350,7 @@ private fun MaximusShopApp(state: ShopState) {
                 .fillMaxWidth()
                 .height(66.dp),
             shape = RoundedCornerShape(30.dp),
-            color = Color(0xEE11192A),
+            color = Color(0xFF11192A),
             border = BorderStroke(1.dp, Hairline),
             shadowElevation = 14.dp
         ) {
@@ -1108,6 +1113,9 @@ private fun SettingsTab(
     var pendingUpdate by remember { mutableStateOf(initialUpdate) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
     var downloadProgress by remember { mutableIntStateOf(-1) }
+    var rulesStatus by remember { mutableStateOf(RulesManager.loadCached(context)) }
+    var rulesSyncMsg by remember { mutableStateOf("") }
+    var isSyncingRules by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -1220,6 +1228,39 @@ private fun SettingsTab(
                             )
                         }
                     }
+
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedButton(
+                        enabled = !isSyncingRules,
+                        onClick = {
+                            scope.launch {
+                                isSyncingRules = true
+                                rulesSyncMsg = "Обновляю rules.json..."
+                                val res = RulesManager.syncFromGitHub(context)
+                                res.onSuccess { st ->
+                                    rulesStatus = st
+                                    rulesSyncMsg = "Правила v${st.version} • стоп-слов: ${st.stopWordsCount}"
+                                }.onFailure {
+                                    rulesSyncMsg = "Не удалось обновить правила"
+                                }
+                                isSyncingRules = false
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, Emerald.copy(alpha = 0.45f))
+                    ) {
+                        Text(
+                            if (isSyncingRules) "Обновляю правила..." else "Обновить правила (OTA)",
+                            color = EmeraldBright,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    val otaInfo = if (rulesSyncMsg.isNotBlank()) rulesSyncMsg
+                        else if (rulesStatus.version > 0) "Правила v${rulesStatus.version} • стоп-слов: ${rulesStatus.stopWordsCount}"
+                        else "Быстрые обновления слов и отделов без переустановки APK"
+                    Spacer(Modifier.height(6.dp))
+                    Text(otaInfo, fontSize = 11.sp, color = TextDim)
                 }
             }
         }

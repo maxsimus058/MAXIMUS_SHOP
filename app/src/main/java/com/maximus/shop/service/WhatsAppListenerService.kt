@@ -14,6 +14,7 @@ import com.maximus.shop.MainActivity
 import com.maximus.shop.R
 import com.maximus.shop.data.ShopRepository
 import com.maximus.shop.parser.ShoppingParser
+import com.maximus.shop.update.RulesManager
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -40,6 +41,7 @@ class WhatsAppListenerService : NotificationListenerService() {
         val conversationTitle = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.trim().orEmpty()
 
         ShopRepository.init(applicationContext)
+        RulesManager.loadCached(applicationContext)
         val currentState = ShopRepository.state.value
 
         // Detect WhatsApp group chat ("GroupName: Sender" or distinct conversationTitle)

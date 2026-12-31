@@ -4,7 +4,7 @@ import com.maximus.shop.model.Aisle
 
 object ShoppingParser {
 
-    private val triggerWords = listOf(
+    private val defaultTriggers = listOf(
         // Russian
         "купи", "купить", "возьми", "взять", "надо", "нужно", "забери", "забрать",
         "докупи", "захвати", "список", "магазин", "супер", "продукты", "добавь",
@@ -22,6 +22,25 @@ object ShoppingParser {
         "да", "нет", "пока", "жду", "ладно", "поняла", "понял", "супер",
         "תודה", "בסדר", "אוקיי", "שלום"
     )
+
+    @Volatile
+    var extraTriggers: List<String> = emptyList()
+    @Volatile
+    var extraStopWords: List<String> = emptyList()
+    @Volatile
+    var extraAisleKeywords: Map<Aisle, List<String>> = emptyMap()
+
+    fun applyRemoteRules(
+        triggers: List<String>,
+        stopWords: List<String>,
+        aisleKeywords: Map<Aisle, List<String>>
+    ) {
+        extraTriggers = triggers.map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+        extraStopWords = stopWords.map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+        extraAisleKeywords = aisleKeywords.mapValues { (_, list) ->
+            list.map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+        }
+    }
 
     fun normalizeContact(name: String): String {
         val sb = StringBuilder()
@@ -51,7 +70,8 @@ object ShoppingParser {
         if (text.length < 2 || text.length > 1500) return false
         val lower = text.lowercase()
 
-        if (triggerWords.any { lower.contains(it) }) return true
+        val allTriggers = defaultTriggers + extraTriggers
+        if (allTriggers.any { lower.contains(it) }) return true
 
         val lines = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
         if (lines.size >= 2 && lines.all { it.length <= 60 }) return true
@@ -94,7 +114,9 @@ object ShoppingParser {
         for (candidate in expanded) {
             val item = cleanItemText(candidate)
             if (item.length < 2) continue
-            if (item.lowercase() in ignorePhrases) continue
+            val lower = item.lowercase()
+            if (lower in ignorePhrases) continue
+            if (requireHeuristic && extraStopWords.any { lower.contains(it) }) continue
             result.add(item)
         }
         return result.toList()
@@ -127,6 +149,12 @@ object ShoppingParser {
 
     fun detectAisle(itemName: String): Aisle {
         val s = itemName.lowercase()
+
+        // Check OTA remote aisle keywords first
+        for ((aisle, keywords) in extraAisleKeywords) {
+            if (keywords.any { s.contains(it) }) return aisle
+        }
+
         return when {
             containsAny(
                 s,
